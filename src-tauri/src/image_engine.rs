@@ -195,6 +195,12 @@ pub struct ImageStore {
     inner: Arc<Mutex<StoreInner>>,
 }
 
+impl Default for ImageStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ImageStore {
     pub fn new() -> Self {
         Self {
@@ -303,7 +309,9 @@ impl ImageStore {
         let path = self.get_path(id)?;
         let decoded = Arc::new(decode_oriented_rgb(&path)?);
         if let Ok(mut guard) = self.inner.lock() {
-            guard.full_lru.push_back((id.to_string(), Arc::clone(&decoded)));
+            guard
+                .full_lru
+                .push_back((id.to_string(), Arc::clone(&decoded)));
             while guard.full_lru.len() > MAX_FULL_LRU {
                 guard.full_lru.pop_front();
             }
@@ -411,13 +419,9 @@ fn simd_resize_rgb(
         return Ok(src.clone());
     }
 
-    let src_view = fr::images::ImageRef::new(
-        src.width(),
-        src.height(),
-        src.as_raw(),
-        fr::PixelType::U8x3,
-    )
-    .map_err(|e| format!("Resize src error: {e}"))?;
+    let src_view =
+        fr::images::ImageRef::new(src.width(), src.height(), src.as_raw(), fr::PixelType::U8x3)
+            .map_err(|e| format!("Resize src error: {e}"))?;
 
     let mut dst_img = fr::images::Image::new(dst_w, dst_h, fr::PixelType::U8x3);
     let mut resizer = fr::Resizer::new();
@@ -475,9 +479,8 @@ fn extract_palette(img: &RgbImage) -> ExtractedPalette {
                 edge_count += 1;
             }
 
-            let key = (((p[0] as u16) >> 5) << 6)
-                | (((p[1] as u16) >> 5) << 3)
-                | ((p[2] as u16) >> 5);
+            let key =
+                (((p[0] as u16) >> 5) << 6) | (((p[1] as u16) >> 5) << 3) | ((p[2] as u16) >> 5);
             let entry = buckets.entry(key).or_insert((0.0, 0.0, 0.0, 0));
             entry.0 += r;
             entry.1 += g;
@@ -559,10 +562,7 @@ pub fn register_images_internal(
 
 /// Decode and prepare a crisp 1600px raw-RGBA8 GPU preview (zero JPEG re-encode!)
 /// plus palette and cached 160px thumbnail. Instant hit if already prefetched in LRU.
-pub fn load_preview_internal(
-    id: &str,
-    store: &ImageStore,
-) -> Result<LoadedPreviewMeta, String> {
+pub fn load_preview_internal(id: &str, store: &ImageStore) -> Result<LoadedPreviewMeta, String> {
     if let Some(cached) = store.get_preview_meta_if_cached(id) {
         return Ok(cached);
     }
@@ -617,8 +617,59 @@ pub fn load_preview_internal(
     Ok(meta)
 }
 
-/// Extract embedded EXIF JPEG thumbnail from the first 128KB of a camera/phone JPEG in ~0.3ms
-/// without reading or decompressing the full 24-50MP image!
+/// Parse EXIF Orientation tag (0x0112) from raw JPEG APP1 Exif payload.
+fn parse_exif_orientation(exif_payload: &[u8]) -> Orientation {
+    if exif_payload.len() < 14 {
+        return Orientation::NoTransforms;
+    }
+    let little_endian = match &exif_payload[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return Orientation::NoTransforms,
+    };
+    let read_u16 = |off: usize| -> Option<u16> {
+        let s = exif_payload.get(off..off + 2)?;
+        Some(if little_endian {
+            u16::from_le_bytes([s[0], s[1]])
+        } else {
+            u16::from_be_bytes([s[0], s[1]])
+        })
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let s = exif_payload.get(off..off + 4)?;
+        Some(if little_endian {
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        } else {
+            u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+        })
+    };
+
+    let ifd0_off = match read_u32(4) {
+        Some(v) => v as usize,
+        None => return Orientation::NoTransforms,
+    };
+    let entry_count = match read_u16(ifd0_off) {
+        Some(v) => v as usize,
+        None => return Orientation::NoTransforms,
+    };
+
+    for i in 0..entry_count.min(64) {
+        let entry_off = ifd0_off + 2 + i * 12;
+        if let Some(tag) = read_u16(entry_off) {
+            if tag == 0x0112 {
+                if let Some(val) = read_u16(entry_off + 8) {
+                    return Orientation::from_exif(val as u8).unwrap_or(Orientation::NoTransforms);
+                }
+            }
+        }
+    }
+    Orientation::NoTransforms
+}
+
+/// Extract, VALIDATE, and auto-orient an embedded EXIF JPEG thumbnail from the first 128KB
+/// of a camera/phone JPEG in ~0.8ms (zero full-res 24-50MP decode!).
+/// Scans all candidate SOI..EOI pairs inside APP1 and verifies the thumbnail actually decodes
+/// cleanly so MakerNote false-positives never produce broken images!
 fn extract_embedded_exif_thumb(path: &str) -> Option<Vec<u8>> {
     let mut file = File::open(path).ok()?;
     let mut buf = vec![0u8; 131_072]; // 128 KB
@@ -642,7 +693,6 @@ fn extract_embedded_exif_thumb(path: &str) -> Option<Vec<u8>> {
         let marker = buf[pos];
         pos += 1;
 
-        // Stop at Start Of Scan (0xDA) or End Of Image (0xD9)
         if marker == 0xDA || marker == 0xD9 {
             break;
         }
@@ -657,15 +707,58 @@ fn extract_embedded_exif_thumb(path: &str) -> Option<Vec<u8>> {
         // APP1 (0xE1) carrying "Exif\0\0"
         if marker == 0xE1 && seg_len > 16 && &buf[pos + 2..pos + 8] == b"Exif\0\0" {
             let payload = &buf[pos + 8..pos + seg_len];
-            // Find embedded thumbnail SOI (FF D8 FF) inside APP1
-            if let Some(soi_rel) = payload.windows(3).position(|w| w == [0xFF, 0xD8, 0xFF]) {
-                let tail = &payload[soi_rel..];
-                if let Some(eoi_rel) = tail.windows(2).rposition(|w| w == [0xFF, 0xD9]) {
-                    let thumb = &tail[..eoi_rel + 2];
-                    if thumb.len() >= 1024 && thumb.len() <= 120_000 {
-                        return Some(thumb.to_vec());
+            let parent_orientation = parse_exif_orientation(payload);
+
+            // Scan forward for valid embedded JPEG SOI (FF D8 FF) markers
+            let mut search_from = 0usize;
+            while search_from + 3 < payload.len() {
+                let rel = match payload[search_from..]
+                    .windows(3)
+                    .position(|w| w == [0xFF, 0xD8, 0xFF])
+                {
+                    Some(r) => search_from + r,
+                    None => break,
+                };
+
+                // Find the FIRST EOI (FF D9) at least 512 bytes after SOI, or fallback to last EOI
+                let tail = &payload[rel..];
+                let mut eoi_candidates = Vec::with_capacity(2);
+                if tail.len() > 512 {
+                    if let Some(first_eoi) = tail[512..].windows(2).position(|w| w == [0xFF, 0xD9])
+                    {
+                        eoi_candidates.push(512 + first_eoi + 2);
+                    }
+                    if let Some(last_eoi) = tail.windows(2).rposition(|w| w == [0xFF, 0xD9]) {
+                        let end = last_eoi + 2;
+                        if !eoi_candidates.contains(&end) {
+                            eoi_candidates.push(end);
+                        }
                     }
                 }
+
+                for end in eoi_candidates {
+                    if !(1024..=120_000).contains(&end) {
+                        continue;
+                    }
+                    let candidate = &tail[..end];
+                    // Validate by decoding the tiny ~160px thumbnail (<0.3ms!)
+                    if let Ok(mut dyn_thumb) =
+                        image::load_from_memory_with_format(candidate, ImageFormat::Jpeg)
+                    {
+                        if dyn_thumb.width() >= 40 && dyn_thumb.height() >= 40 {
+                            if parent_orientation != Orientation::NoTransforms {
+                                dyn_thumb.apply_orientation(parent_orientation);
+                                let rgb = dyn_thumb.to_rgb8();
+                                if let Ok(reencoded) = encode_thumb_jpeg(&rgb) {
+                                    return Some(reencoded);
+                                }
+                            } else {
+                                return Some(candidate.to_vec());
+                            }
+                        }
+                    }
+                }
+                search_from = rel + 3;
             }
         }
         pos += seg_len;
@@ -755,14 +848,15 @@ fn sample_bilinear(img: &RgbImage, u: f32, v: f32) -> [f32; 3] {
     let p11 = img.get_pixel(x1, y1);
 
     let mut out = [0.0f32; 3];
-    for c in 0..3 {
+    for (c, slot) in out.iter_mut().enumerate() {
         let top = mix(p00[c] as f32, p10[c] as f32, tx);
         let bot = mix(p01[c] as f32, p11[c] as f32, tx);
-        out[c] = mix(top, bot, ty) / 255.0;
+        *slot = mix(top, bot, ty) / 255.0;
     }
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn oriented_to_source_uv(
     uv_x: f32,
     uv_y: f32,
@@ -830,8 +924,8 @@ fn fast_gaussian_blur(img: &RgbImage, radius: usize) -> RgbImage {
                 row[x * 3 + 2] = acc[2] * inv;
                 let rem_x = (x as isize - r as isize).clamp(0, (wu - 1) as isize) as usize;
                 let add_x = (x as isize + r as isize + 1).clamp(0, (wu - 1) as isize) as usize;
-                for c in 0..3 {
-                    acc[c] += src_row[add_x * 3 + c] - src_row[rem_x * 3 + c];
+                for (c, acc_c) in acc.iter_mut().enumerate() {
+                    *acc_c += src_row[add_x * 3 + c] - src_row[rem_x * 3 + c];
                 }
             }
         });
@@ -1068,8 +1162,14 @@ pub fn export_image_internal(
         }
         let cx = (crop.x * ow as f32).round().clamp(0.0, (ow - 1) as f32) as u32;
         let cy = (crop.y * oh as f32).round().clamp(0.0, (oh - 1) as f32) as u32;
-        let cw = (crop.width * ow as f32).round().max(1.0).min((ow - cx) as f32) as u32;
-        let ch = (crop.height * oh as f32).round().max(1.0).min((oh - cy) as f32) as u32;
+        let cw = (crop.width * ow as f32)
+            .round()
+            .max(1.0)
+            .min((ow - cx) as f32) as u32;
+        let ch = (crop.height * oh as f32)
+            .round()
+            .max(1.0)
+            .min((oh - cy) as f32) as u32;
         let cropped = image::imageops::crop_imm(&oriented, cx, cy, cw, ch).to_image();
         simd_resize_rgb(&cropped, photo_w, photo_h, fr::FilterType::Lanczos3)?
     } else {
@@ -1291,8 +1391,8 @@ pub fn export_image_internal(
                             (corner_r - inner_border_px).max(0.0),
                         );
                         let b_mix = smoothstep(-0.5, 0.5, inner_dist);
-                        for c in 0..3 {
-                            photo_rgb[c] = mix(photo_rgb[c], inner_border_rgb[c], b_mix);
+                        for (ch, border_ch) in photo_rgb.iter_mut().zip(inner_border_rgb.iter()) {
+                            *ch = mix(*ch, *border_ch, b_mix);
                         }
                     }
 
@@ -1424,19 +1524,32 @@ mod tests {
         let reg_ms = t0.elapsed().as_millis();
         println!("Registered 500 photos (header-only) in {}ms", reg_ms);
         assert_eq!(metas.len(), 500);
-        assert!(reg_ms < 2000, "500 header registrations should be fast, got {}ms", reg_ms);
+        assert!(
+            reg_ms < 2000,
+            "500 header registrations should be fast, got {}ms",
+            reg_ms
+        );
 
         // Load previews for 15 distinct items -> LRU must stay strictly capped!
         for meta in metas.iter().take(15) {
             let pmeta = load_preview_internal(&meta.id, &store).expect("load preview");
             let rgba = store.get_preview_rgba(&meta.id).expect("raw rgba");
-            assert_eq!(rgba.len(), (pmeta.preview_width * pmeta.preview_height * 4) as usize);
+            assert_eq!(
+                rgba.len(),
+                (pmeta.preview_width * pmeta.preview_height * 4) as usize
+            );
         }
 
         let (reg_count, preview_count, full_count) = store.cache_counts();
         assert_eq!(reg_count, 500);
-        assert!(preview_count <= MAX_PREVIEW_LRU, "preview LRU exceeded cap: {preview_count}");
-        assert!(full_count <= MAX_FULL_LRU, "full LRU exceeded cap: {full_count}");
+        assert!(
+            preview_count <= MAX_PREVIEW_LRU,
+            "preview LRU exceeded cap: {preview_count}"
+        );
+        assert!(
+            full_count <= MAX_FULL_LRU,
+            "full LRU exceeded cap: {full_count}"
+        );
 
         // Export an evicted item (#0) -> must decode cleanly from disk on demand!
         let out_jpg = tmp.join("pixy_lru_evicted_export.jpg");
@@ -1499,5 +1612,52 @@ mod tests {
 
         store.clear();
         let _ = fs::remove_file(&big_jpg);
+    }
+
+    #[test]
+    fn test_corrupt_makernote_exif_thumb_falls_back_cleanly() {
+        let tmp = env::temp_dir();
+        let bad_exif_jpg = tmp.join("pixy_bad_makernote.jpg");
+
+        // Build a valid base JPEG in memory
+        let mut base_jpg = Vec::new();
+        {
+            let img = RgbImage::from_pixel(320, 240, image::Rgb([220, 120, 40]));
+            JpegEncoder::new_with_quality(&mut base_jpg, 85)
+                .encode(img.as_raw(), 320, 240, ExtendedColorType::Rgb8)
+                .expect("encode base jpg");
+        }
+
+        // Inject a fake APP1 Exif segment containing bogus MakerNote bytes starting with FF D8 FF ... FF D9
+        let mut fake_payload = Vec::new();
+        fake_payload.extend_from_slice(b"Exif\0\0");
+        fake_payload.extend_from_slice(&[0u8; 32]);
+        fake_payload.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        fake_payload.extend_from_slice(&[0x42u8; 2000]); // Garbage bytes (not valid JPEG!)
+        fake_payload.extend_from_slice(&[0xFF, 0xD9]);
+
+        let seg_len = (fake_payload.len() + 2) as u16;
+        let mut patched = Vec::new();
+        patched.extend_from_slice(&base_jpg[0..2]); // SOI
+        patched.extend_from_slice(&[0xFF, 0xE1]); // APP1
+        patched.extend_from_slice(&seg_len.to_be_bytes());
+        patched.extend_from_slice(&fake_payload);
+        patched.extend_from_slice(&base_jpg[2..]);
+
+        fs::write(&bad_exif_jpg, &patched).expect("write patched jpg");
+
+        let store = ImageStore::new();
+        let metas = register_images_internal(vec![bad_exif_jpg.to_str().unwrap().into()], &store);
+        assert_eq!(metas.len(), 1);
+
+        // Must reject corrupt MakerNote bytes and produce a 100% valid decodable thumbnail!
+        let thumb_bytes = get_or_build_thumb_internal(&metas[0].id, &store)
+            .expect("thumb fallback should succeed");
+        let decoded = image::load_from_memory_with_format(&thumb_bytes, ImageFormat::Jpeg)
+            .expect("thumbnail must be valid JPEG");
+        assert!(decoded.width() >= 100 && decoded.height() >= 80);
+
+        store.clear();
+        let _ = fs::remove_file(&bad_exif_jpg);
     }
 }

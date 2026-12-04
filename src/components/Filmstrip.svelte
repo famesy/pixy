@@ -156,6 +156,11 @@
                 width="62"
                 height="62"
                 loading="lazy"
+                decoding="async"
+                onerror={() => {
+                  // Clear broken URL cleanly so placeholder shows instead of broken-image icon
+                  item.thumbUrl = '';
+                }}
                 class="w-full h-full object-cover pointer-events-none"
                 draggable="false"
               />

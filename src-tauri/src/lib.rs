@@ -50,8 +50,8 @@ async fn get_thumbnail(id: String, store: State<'_, ImageStore>) -> Result<Respo
 #[tauri::command]
 async fn prefetch_preview(id: String, store: State<'_, ImageStore>) -> Result<(), String> {
     let store_ref = store.inner().clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || load_preview_internal(&id, &store_ref))
-        .await;
+    let _ =
+        tauri::async_runtime::spawn_blocking(move || load_preview_internal(&id, &store_ref)).await;
     Ok(())
 }
 
@@ -108,7 +108,9 @@ pub fn run() {
                                 .unwrap();
                             responder.respond(resp);
                         }
-                        Err(e) => responder.respond(build_protocol_error(StatusCode::NOT_FOUND, &e)),
+                        Err(e) => {
+                            responder.respond(build_protocol_error(StatusCode::NOT_FOUND, &e))
+                        }
                     }
                 } else if let Some(id) = path.strip_prefix("thumb/") {
                     match get_or_build_thumb_internal(id, &store) {
@@ -122,7 +124,9 @@ pub fn run() {
                                 .unwrap();
                             responder.respond(resp);
                         }
-                        Err(e) => responder.respond(build_protocol_error(StatusCode::NOT_FOUND, &e)),
+                        Err(e) => {
+                            responder.respond(build_protocol_error(StatusCode::NOT_FOUND, &e))
+                        }
                     }
                 } else {
                     responder.respond(build_protocol_error(
