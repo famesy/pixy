@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+dist/
+.svelte-kit/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.log
+.vscode/

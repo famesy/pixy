@@ -1,0 +1,38 @@
+[package]
+name = "pixy"
+version = "0.1.0"
+description = "High-performance photo editor & Instagram framing studio"
+authors = ["Pixy"]
+edition = "2021"
+
+[lib]
+name = "pixy_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif", "tiff"] }
+fast_image_resize = { version = "5", features = ["image"] }
+rayon = "1.10"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.dev]
+opt-level = 2
+
+# Optimize image decoding, SIMD resize, and rayon even during `tauri dev`
+# (without this, unoptimized debug builds decode/resize 24MP photos 100x+ slower)
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
