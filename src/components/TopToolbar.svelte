@@ -2,6 +2,7 @@
   import {
     ClipboardCopy,
     ClipboardPaste,
+    Columns2,
     Crop,
     Download,
     Eye,
@@ -166,6 +167,20 @@
       >
         <Crop class="w-3.5 h-3.5" aria-hidden="true" />
         <span class="hidden md:inline">Crop</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={() => editor.toggleSplitCompare()}
+        aria-pressed={editor.splitCompare}
+        aria-label="Toggle Before and After split view"
+        class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0a84ff] {editor.splitCompare
+          ? 'bg-[#0a84ff] text-white'
+          : 'text-[#d1d1d6] hover:text-white hover:bg-white/[0.08]'}"
+        title="Before / After split view (B)"
+      >
+        <Columns2 class="w-3.5 h-3.5" aria-hidden="true" />
+        <span class="hidden md:inline">Before/After</span>
       </button>
 
       <button

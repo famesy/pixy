@@ -13,6 +13,7 @@
   import {
     CROP_ASPECT_PRESETS,
     computeOutputLayout,
+    formatRatioLabel,
     resolveCropAspect,
   } from '../lib/presets';
   import { PixyWebGLRenderer } from '../lib/webglRenderer';
@@ -29,8 +30,11 @@
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let renderer: PixyWebGLRenderer | null = null;
   let rendererCanvas: HTMLCanvasElement | null = null;
-  let uploadedPhotoId: string | null = null;
+  let uploadedKey: string | null = null;
   let rafId: number | null = null;
+
+  let isDraggingSplit = $state(false);
+  let canvasWrapEl = $state<HTMLDivElement | null>(null);
 
   let stageWidth = $state(800);
   let stageHeight = $state(600);
@@ -104,12 +108,13 @@
   }
 
   function renderFrame() {
-    if (!canvasEl || !photo || !photo.previewBitmap) return;
+    if (!canvasEl || !photo) return;
+    if (!photo.previewRgba && !photo.previewBitmap) return;
     if (!renderer || rendererCanvas !== canvasEl) {
       renderer?.dispose();
       renderer = null;
       rendererCanvas = null;
-      uploadedPhotoId = null;
+      uploadedKey = null;
       try {
         renderer = new PixyWebGLRenderer(canvasEl);
         rendererCanvas = canvasEl;
@@ -119,9 +124,17 @@
       }
     }
 
-    if (uploadedPhotoId !== photo.id) {
-      renderer.uploadImage(photo.previewBitmap);
-      uploadedPhotoId = photo.id;
+    const nextKey = `${photo.id}:${photo.previewVersion}`;
+    if (uploadedKey !== nextKey) {
+      if (photo.previewRgba && photo.previewWidth > 0 && photo.previewHeight > 0) {
+        renderer.uploadRgba(photo.previewRgba, photo.previewWidth, photo.previewHeight);
+        uploadedKey = nextKey;
+      } else if (photo.previewBitmap) {
+        renderer.uploadImage(photo.previewBitmap);
+        uploadedKey = nextKey;
+      } else {
+        return;
+      }
     }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -133,22 +146,25 @@
       palette: photo.palette,
       resolutionPreset: editor.exportSettings.resolutionPreset,
       bypassAdjustments: editor.compareOriginal,
+      splitPosition:
+        editor.splitCompare && !editor.compareOriginal && !editor.editingCrop
+          ? editor.splitPosition
+          : -1,
       cropEditMode: editor.editingCrop,
       canvasWidth: targetW,
       canvasHeight: targetH,
     });
   }
 
-  // Re-render whenever active photo, edits, compare toggle, crop mode, or size changes
+  // Re-render whenever active photo, preview version, edits, compare/split, crop mode, or size changes
   $effect(() => {
     if (!photo) {
       renderer?.dispose();
       renderer = null;
       rendererCanvas = null;
-      uploadedPhotoId = null;
+      uploadedKey = null;
       return;
     }
-    // Track reactive dependencies cleanly
     const _edits = photo.edits;
     const _frame = _edits.frame;
     const _geo = _edits.geometry;
@@ -156,9 +172,14 @@
     const _adj = _edits.adjustments;
     void [
       photo.id,
+      photo.previewVersion,
+      photo.previewRgba,
+      photo.previewBitmap,
       _frame.mode,
       _frame.aspectPreset,
       _frame.aspectInverted,
+      _frame.customAspectW,
+      _frame.customAspectH,
       _frame.paddingPercent,
       _frame.fillType,
       _frame.solidColor,
@@ -189,6 +210,8 @@
       _adj.sharpen,
       _adj.vignette,
       editor.compareOriginal,
+      editor.splitCompare,
+      editor.splitPosition,
       editor.editingCrop,
       displayMetrics.cssW,
       displayMetrics.cssH,
@@ -303,7 +326,9 @@
     const lockedAspect = resolveCropAspect(
       photo.edits.geometry.cropAspect,
       photo.edits.geometry.cropAspectInverted,
-      orientedAspect
+      orientedAspect,
+      photo.edits.geometry.customCropW,
+      photo.edits.geometry.customCropH
     );
 
     let { x, y, width, height } = orig;
@@ -372,6 +397,63 @@
     const dx = (e.clientX - cropDragStart.clientX) / displayMetrics.cssW;
     const dy = (e.clientY - cropDragStart.clientY) / displayMetrics.cssH;
     applyCropDelta(activeHandle, cropDragStart.crop, dx, dy);
+  }
+
+  function handleSplitPointerDown(e: PointerEvent) {
+    if (e.button !== 0 || !canvasWrapEl) return;
+    e.stopPropagation();
+    e.preventDefault();
+    isDraggingSplit = true;
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer cannot be captured
+    }
+    updateSplitFromPointer(e.clientX);
+  }
+
+  function handleSplitPointerMove(e: PointerEvent) {
+    if (!isDraggingSplit) return;
+    updateSplitFromPointer(e.clientX);
+  }
+
+  function handleSplitPointerUp(e: PointerEvent) {
+    if (!isDraggingSplit) return;
+    isDraggingSplit = false;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+  }
+
+  function updateSplitFromPointer(clientX: number) {
+    if (!canvasWrapEl) return;
+    const rect = canvasWrapEl.getBoundingClientRect();
+    const ratio = (clientX - rect.left) / Math.max(1, rect.width);
+    editor.setSplitPosition(ratio);
+  }
+
+  function handleSplitKeyDown(e: KeyboardEvent) {
+    const step = e.shiftKey ? 0.08 : 0.02;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      editor.setSplitPosition(editor.splitPosition - step);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      editor.setSplitPosition(editor.splitPosition + step);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      editor.setSplitPosition(0.05);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      editor.setSplitPosition(0.95);
+    } else if (e.key === '0') {
+      e.preventDefault();
+      editor.setSplitPosition(0.5);
+    }
   }
 
   function handleCropKeyDown(
@@ -454,6 +536,7 @@
   {:else}
     <!-- Active GPU Canvas Wrapper -->
     <div
+      bind:this={canvasWrapEl}
       class="relative"
       style="
         width: {displayMetrics.cssW}px;
@@ -467,6 +550,53 @@
         aria-label="Preview of {photo.name}"
         class="block w-full h-full rounded-[2px] shadow-[0_24px_70px_rgba(0,0,0,0.65)] ring-1 ring-white/[0.08]"
       ></canvas>
+
+      <!-- Interactive Before / After Split-Screen Overlay -->
+      {#if editor.splitCompare && !editor.editingCrop && !editor.compareOriginal}
+        <div class="absolute inset-0 pointer-events-none select-none z-10">
+          <!-- Before / After Corner Badges -->
+          <span
+            class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/65 border border-white/[0.12] backdrop-blur-md text-[10.5px] font-medium text-white/90"
+          >
+            Before
+          </span>
+          <span
+            class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-black/65 border border-white/[0.12] backdrop-blur-md text-[10.5px] font-medium text-white/90"
+          >
+            After
+          </span>
+
+          <!-- Vertical Divider Line -->
+          <div
+            class="absolute inset-y-0 w-[1.5px] -translate-x-1/2 bg-white/90 shadow-[0_0_8px_rgba(0,0,0,0.75)]"
+            style="left: {editor.splitPosition * 100}%;"
+          ></div>
+
+          <!-- Draggable / Keyboard-Accessible Split Handle -->
+          <button
+            type="button"
+            role="slider"
+            aria-label="Before and after split divider"
+            aria-valuemin={4}
+            aria-valuemax={96}
+            aria-valuenow={Math.round(editor.splitPosition * 100)}
+            aria-valuetext="{Math.round(editor.splitPosition * 100)}% Before"
+            title="Drag to compare Before / After (double-click to center)"
+            class="pointer-events-auto touch-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#1c1c1e]/92 hover:bg-[#2c2c2e] border border-white/80 text-white shadow-[0_4px_16px_rgba(0,0,0,0.6)] backdrop-blur-md flex items-center justify-center cursor-ew-resize transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0a84ff] {isDraggingSplit
+              ? 'scale-110 ring-4 ring-[#0a84ff]/30'
+              : 'hover:scale-105'}"
+            style="left: {editor.splitPosition * 100}%;"
+            onpointerdown={handleSplitPointerDown}
+            onpointermove={handleSplitPointerMove}
+            onpointerup={handleSplitPointerUp}
+            onpointercancel={handleSplitPointerUp}
+            ondblclick={() => editor.setSplitPosition(0.5)}
+            onkeydown={handleSplitKeyDown}
+          >
+            <ArrowLeftRight class="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      {/if}
 
       <!-- Interactive Crop Overlay -->
       {#if editor.editingCrop && layout}
@@ -580,7 +710,7 @@
           role="group"
           aria-label="Crop aspect ratio"
         >
-          {#each CROP_ASPECT_PRESETS.filter((p) => ['free', 'original', '1:1', '4:5', '2:3', '16:9'].includes(p.id)) as cp}
+          {#each CROP_ASPECT_PRESETS.filter((p) => ['free', 'original', '1:1', '4:5', '2:3', '16:9', 'custom'].includes(p.id)) as cp}
             {@const isSelected = activeCropAspect === cp.id}
             <button
               type="button"
@@ -649,9 +779,12 @@
           {layout.canvasWidth}×{layout.canvasHeight}
         </span>
         <span class="text-[#64b5ff]">
-          {photo.edits.frame.aspectPreset}{photo.edits.frame.aspectInverted
-            ? ' ↻'
-            : ''}
+          {formatRatioLabel(
+            photo.edits.frame.aspectPreset,
+            photo.edits.frame.aspectInverted,
+            photo.edits.frame.customAspectW,
+            photo.edits.frame.customAspectH
+          )}
         </span>
       </div>
     {/if}
@@ -661,7 +794,7 @@
   {/if}
 
   <!-- Subtle Loading Pill when decoding photos -->
-  {#if editor.isLoading}
+  {#if editor.isLoading || photo?.previewLoading}
     <div
       role="status"
       aria-live="polite"

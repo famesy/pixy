@@ -100,6 +100,8 @@
       editor.selectPrev();
     } else if (e.key === '\\') {
       editor.compareOriginal = true;
+    } else if (e.key.toLowerCase() === 'b' && !mod && editor.activePhoto) {
+      editor.toggleSplitCompare();
     } else if (e.key.toLowerCase() === 'c' && !mod && editor.activePhoto) {
       editor.editingCrop = !editor.editingCrop;
     } else if (e.key === 'Enter' && editor.editingCrop) {

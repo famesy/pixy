@@ -24,8 +24,14 @@ export const ASPECT_PRESETS: AspectPresetDef[] = [
   { id: '1:1', label: '1:1', tag: 'Square', ratio: 1, igDims: '1080×1080' },
   { id: '9:16', label: '9:16', tag: 'Story / Reel', ratio: 9 / 16, igDims: '1080×1920' },
   { id: '1.91:1', label: '1.91:1', tag: 'IG Wide', ratio: 1.91, igDims: '1080×566' },
+  { id: '2:3', label: '2:3', tag: '35mm Tall', ratio: 2 / 3 },
+  { id: '3:2', label: '3:2', tag: '35mm Wide', ratio: 3 / 2 },
+  { id: '4:3', label: '4:3', tag: 'Classic', ratio: 4 / 3 },
+  { id: '5:7', label: '5:7', tag: 'Print', ratio: 5 / 7 },
+  { id: '16:9', label: '16:9', tag: 'Widescreen', ratio: 16 / 9 },
+  { id: '21:9', label: '21:9', tag: 'Cinema', ratio: 21 / 9 },
   { id: 'original', label: 'Orig', tag: 'Source', ratio: null },
-  { id: 'free', label: 'Free', tag: 'Custom', ratio: null },
+  { id: 'custom', label: 'Custom', tag: 'W : H', ratio: null },
 ];
 
 export const CURATED_SWATCHES: { name: string; hex: string }[] = [
@@ -115,17 +121,44 @@ export const CROP_ASPECT_PRESETS: CropAspectDef[] = [
   { id: '4:5', label: '4:5', ratio: 4 / 5 },
   { id: '3:4', label: '3:4', ratio: 3 / 4 },
   { id: '2:3', label: '2:3', ratio: 2 / 3 },
+  { id: '3:2', label: '3:2', ratio: 3 / 2 },
   { id: '4:3', label: '4:3', ratio: 4 / 3 },
+  { id: '5:7', label: '5:7', ratio: 5 / 7 },
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: '21:9', label: '21:9', ratio: 21 / 9 },
+  { id: 'custom', label: 'Custom', ratio: null },
 ];
+
+export function formatRatioLabel(
+  preset: AspectPresetId | CropAspectId,
+  inverted: boolean,
+  customW?: number,
+  customH?: number
+): string {
+  if (preset === 'custom') {
+    const w = Math.max(0.1, customW ?? 5);
+    const h = Math.max(0.1, customH ?? 4);
+    const left = inverted ? h : w;
+    const right = inverted ? w : h;
+    const fmt = (n: number) => (Number.isInteger(n) ? String(n) : Number(n.toFixed(2)).toString());
+    return `${fmt(left)}:${fmt(right)}`;
+  }
+  return `${preset}${inverted ? ' ↻' : ''}`;
+}
 
 export function resolveCropAspect(
   cropAspect: CropAspectId,
   inverted: boolean,
-  sourceAspect: number
+  sourceAspect: number,
+  customW = 5,
+  customH = 4
 ): number | null {
   if (cropAspect === 'free') return null;
   if (cropAspect === 'original') return inverted ? 1 / sourceAspect : sourceAspect;
+  if (cropAspect === 'custom') {
+    const base = Math.max(0.05, customW) / Math.max(0.05, customH);
+    return inverted ? 1 / base : base;
+  }
   const preset = CROP_ASPECT_PRESETS.find((p) => p.id === cropAspect);
   if (!preset || !preset.ratio) return null;
   return inverted ? 1 / preset.ratio : preset.ratio;
@@ -134,10 +167,16 @@ export function resolveCropAspect(
 export function resolvePresetAspect(
   presetId: AspectPresetId,
   inverted: boolean,
-  sourceAspect: number
+  sourceAspect: number,
+  customW = 5,
+  customH = 4
 ): number | null {
   if (presetId === 'free') return null;
   if (presetId === 'original') return inverted ? 1 / sourceAspect : sourceAspect;
+  if (presetId === 'custom') {
+    const base = Math.max(0.05, customW) / Math.max(0.05, customH);
+    return inverted ? 1 / base : base;
+  }
   const preset = ASPECT_PRESETS.find((p) => p.id === presetId);
   if (!preset || !preset.ratio) return sourceAspect;
   return inverted ? 1 / preset.ratio : preset.ratio;
@@ -226,7 +265,9 @@ export function computeOutputLayout(
     resolvePresetAspect(
       edits.frame.aspectPreset,
       edits.frame.aspectInverted,
-      orientedAspect
+      orientedAspect,
+      edits.frame.customAspectW,
+      edits.frame.customAspectH
     ) ?? croppedAspect;
 
   const isPadMode = edits.frame.mode === 'pad' || edits.frame.mode === 'pad-crop';

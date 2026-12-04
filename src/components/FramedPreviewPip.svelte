@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte';
   import { Download, Loader2, Maximize2, X } from 'lucide-svelte';
   import { editor } from '../lib/editorStore.svelte';
-  import { computeOutputLayout } from '../lib/presets';
+  import { computeOutputLayout, formatRatioLabel } from '../lib/presets';
   import { PixyWebGLRenderer } from '../lib/webglRenderer';
 
   let pipCanvasEl = $state<HTMLCanvasElement | null>(null);
@@ -14,12 +14,12 @@
 
   let pipRenderer: PixyWebGLRenderer | null = null;
   let pipRendererCanvas: HTMLCanvasElement | null = null;
-  let pipUploadedId: string | null = null;
+  let pipUploadedKey: string | null = null;
   let pipRafId: number | null = null;
 
   let modalRenderer: PixyWebGLRenderer | null = null;
   let modalRendererCanvas: HTMLCanvasElement | null = null;
-  let modalUploadedId: string | null = null;
+  let modalUploadedKey: string | null = null;
   let modalRafId: number | null = null;
 
   const photo = $derived(editor.activePhoto);
@@ -71,12 +71,13 @@
   });
 
   function renderPipFrame() {
-    if (!pipCanvasEl || !photo || !photo.previewBitmap || !showPip) return;
+    if (!pipCanvasEl || !photo || !showPip) return;
+    if (!photo.previewRgba && !photo.previewBitmap) return;
     if (!pipRenderer || pipRendererCanvas !== pipCanvasEl) {
       pipRenderer?.dispose();
       pipRenderer = null;
       pipRendererCanvas = null;
-      pipUploadedId = null;
+      pipUploadedKey = null;
       try {
         pipRenderer = new PixyWebGLRenderer(pipCanvasEl);
         pipRendererCanvas = pipCanvasEl;
@@ -86,9 +87,17 @@
       }
     }
 
-    if (pipUploadedId !== photo.id) {
-      pipRenderer.uploadImage(photo.previewBitmap);
-      pipUploadedId = photo.id;
+    const nextKey = `${photo.id}:${photo.previewVersion}`;
+    if (pipUploadedKey !== nextKey) {
+      if (photo.previewRgba && photo.previewWidth > 0 && photo.previewHeight > 0) {
+        pipRenderer.uploadRgba(photo.previewRgba, photo.previewWidth, photo.previewHeight);
+        pipUploadedKey = nextKey;
+      } else if (photo.previewBitmap) {
+        pipRenderer.uploadImage(photo.previewBitmap);
+        pipUploadedKey = nextKey;
+      } else {
+        return;
+      }
     }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -104,12 +113,13 @@
   }
 
   function renderModalFrame() {
-    if (!modalCanvasEl || !photo || !photo.previewBitmap || !popupOpen) return;
+    if (!modalCanvasEl || !photo || !popupOpen) return;
+    if (!photo.previewRgba && !photo.previewBitmap) return;
     if (!modalRenderer || modalRendererCanvas !== modalCanvasEl) {
       modalRenderer?.dispose();
       modalRenderer = null;
       modalRendererCanvas = null;
-      modalUploadedId = null;
+      modalUploadedKey = null;
       try {
         modalRenderer = new PixyWebGLRenderer(modalCanvasEl);
         modalRendererCanvas = modalCanvasEl;
@@ -119,9 +129,17 @@
       }
     }
 
-    if (modalUploadedId !== photo.id) {
-      modalRenderer.uploadImage(photo.previewBitmap);
-      modalUploadedId = photo.id;
+    const nextKey = `${photo.id}:${photo.previewVersion}`;
+    if (modalUploadedKey !== nextKey) {
+      if (photo.previewRgba && photo.previewWidth > 0 && photo.previewHeight > 0) {
+        modalRenderer.uploadRgba(photo.previewRgba, photo.previewWidth, photo.previewHeight);
+        modalUploadedKey = nextKey;
+      } else if (photo.previewBitmap) {
+        modalRenderer.uploadImage(photo.previewBitmap);
+        modalUploadedKey = nextKey;
+      } else {
+        return;
+      }
     }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -158,7 +176,7 @@
       pipRenderer?.dispose();
       pipRenderer = null;
       pipRendererCanvas = null;
-      pipUploadedId = null;
+      pipUploadedKey = null;
       if (!photo) popupOpen = false;
       return;
     }
@@ -170,12 +188,17 @@
     const _a = _e.adjustments;
     void [
       photo.id,
+      photo.previewVersion,
+      photo.previewRgba,
+      photo.previewBitmap,
       pipCanvasEl,
       pipDims.w,
       pipDims.h,
       _f.mode,
       _f.aspectPreset,
       _f.aspectInverted,
+      _f.customAspectW,
+      _f.customAspectH,
       _f.paddingPercent,
       _f.fillType,
       _f.solidColor,
@@ -221,7 +244,7 @@
       modalRenderer?.dispose();
       modalRenderer = null;
       modalRendererCanvas = null;
-      modalUploadedId = null;
+      modalUploadedKey = null;
     } else {
       requestAnimationFrame(() => closeBtnEl?.focus());
     }
@@ -270,7 +293,14 @@
         Result
       </span>
       <span class="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums text-[#8e8e93] group-hover:text-white transition-colors">
-        <span>{photo.edits.frame.aspectPreset}</span>
+        <span>
+          {formatRatioLabel(
+            photo.edits.frame.aspectPreset,
+            photo.edits.frame.aspectInverted,
+            photo.edits.frame.customAspectW,
+            photo.edits.frame.customAspectH
+          )}
+        </span>
         <Maximize2 class="w-2.5 h-2.5" aria-hidden="true" />
       </span>
     </div>
@@ -318,7 +348,12 @@
               After Crop &amp; Pad Preview
             </h2>
             <span class="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-md bg-white/[0.07] text-[#d1d1d6] shrink-0">
-              {layout.canvasWidth} × {layout.canvasHeight}&nbsp;px · {photo.edits.frame.aspectPreset}
+              {layout.canvasWidth} × {layout.canvasHeight}&nbsp;px · {formatRatioLabel(
+                photo.edits.frame.aspectPreset,
+                photo.edits.frame.aspectInverted,
+                photo.edits.frame.customAspectW,
+                photo.edits.frame.customAspectH
+              )}
             </span>
           </div>
 

@@ -4,7 +4,14 @@ export type AspectPresetId =
   | '1:1'
   | '9:16'
   | '1.91:1'
+  | '2:3'
+  | '3:2'
+  | '4:3'
+  | '5:7'
+  | '16:9'
+  | '21:9'
   | 'original'
+  | 'custom'
   | 'free';
 
 export type CropAspectId =
@@ -14,8 +21,12 @@ export type CropAspectId =
   | '4:5'
   | '3:4'
   | '2:3'
+  | '3:2'
   | '4:3'
-  | '16:9';
+  | '5:7'
+  | '16:9'
+  | '21:9'
+  | 'custom';
 
 export type FrameMode = 'pad' | 'crop' | 'pad-crop';
 
@@ -53,6 +64,8 @@ export interface FrameSettings {
   mode: FrameMode;
   aspectPreset: AspectPresetId;
   aspectInverted: boolean;
+  customAspectW: number;
+  customAspectH: number;
   paddingPercent: number; // 0 to 30
   fillType: PaddingFillType;
   solidColor: string;
@@ -74,6 +87,8 @@ export interface GeometrySettings {
   crop: CropRect;
   cropAspect: CropAspectId;
   cropAspectInverted: boolean;
+  customCropW: number;
+  customCropH: number;
 }
 
 export interface EditState {
@@ -103,9 +118,16 @@ export interface PhotoItem {
   path?: string;
   width: number;
   height: number;
+  /** Raw RGBA8 buffer from Rust IPC (zero JPEG re-decode) — bounded by frontend LRU */
+  previewRgba?: Uint8Array;
+  /** Browser ImageBitmap fallback — bounded by frontend LRU and .close()'d on eviction */
   previewBitmap?: ImageBitmap;
   previewWidth: number;
   previewHeight: number;
+  /** Monotonic counter bumped when preview finishes loading so WebGL2 uploads cleanly */
+  previewVersion: number;
+  previewLoading?: boolean;
+  /** Lazily generated 160px thumbnail URL (populated when visible in filmstrip) */
   thumbUrl: string;
   palette: ExtractedPalette;
   edits: EditState;
@@ -148,6 +170,8 @@ export function createDefaultFrame(): FrameSettings {
     mode: 'pad',
     aspectPreset: '4:5',
     aspectInverted: false,
+    customAspectW: 5,
+    customAspectH: 4,
     paddingPercent: 6,
     fillType: 'solid',
     solidColor: '#ffffff',
@@ -171,6 +195,8 @@ export function createDefaultGeometry(): GeometrySettings {
     crop: { x: 0, y: 0, width: 1, height: 1 },
     cropAspect: 'free',
     cropAspectInverted: false,
+    customCropW: 5,
+    customCropH: 4,
   };
 }
 

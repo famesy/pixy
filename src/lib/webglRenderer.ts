@@ -68,6 +68,7 @@ uniform vec4 uCropRect; // x, y, w, h in oriented photo space
 
 // Color adjustment uniforms
 uniform int uBypassAdjustments;
+uniform float uSplitPos; // < 0.0 disabled; 0.0..1.0 splits left=Before / right=After
 uniform float uExposure;
 uniform float uContrast;
 uniform float uHighlights;
@@ -171,12 +172,12 @@ vec3 applyColorPipeline(vec3 col, vec2 localUv) {
   return clamp(col, 0.0, 1.0);
 }
 
-vec3 samplePhoto(vec2 orientedUv, vec2 localUv) {
+vec3 samplePhoto(vec2 orientedUv, vec2 localUv, bool bypass) {
   vec2 srcUv = orientedToSourceUv(orientedUv);
   vec3 center = texture(uImage, clamp(srcUv, 0.0, 1.0)).rgb;
 
   // Unsharp mask sharpen
-  if (uBypassAdjustments == 0 && uSharpen > 0.001) {
+  if (!bypass && uSharpen > 0.001) {
     vec2 px = 1.0 / max(uImageSize, vec2(1.0));
     vec3 blur = (
       texture(uImage, clamp(srcUv + vec2(px.x, 0.0), 0.0, 1.0)).rgb +
@@ -187,6 +188,9 @@ vec3 samplePhoto(vec2 orientedUv, vec2 localUv) {
     center = clamp(center + (center - blur) * (uSharpen * 1.45), 0.0, 1.0);
   }
 
+  if (bypass) {
+    return center;
+  }
   return applyColorPipeline(center, localUv);
 }
 
@@ -220,9 +224,11 @@ vec3 sampleBackground(vec2 uv) {
 }
 
 void main() {
+  bool isBeforeSide = (uBypassAdjustments == 1) || (uSplitPos >= 0.0 && vUv.x < uSplitPos);
+
   // Crop editing mode: render full oriented photo with dimmed outside region
   if (uCropEditMode == 1) {
-    vec3 col = samplePhoto(vUv, vUv);
+    vec3 col = samplePhoto(vUv, vUv, isBeforeSide);
     bool inside =
       vUv.x >= uCropRect.x &&
       vUv.x <= uCropRect.x + uCropRect.z &&
@@ -266,7 +272,7 @@ void main() {
 
   vec2 localUv = clamp((pxPos - rectMin) / max(rectSize, vec2(1.0)), 0.0, 1.0);
   vec2 orientedUv = uCropRect.xy + localUv * uCropRect.zw;
-  vec3 photoCol = samplePhoto(orientedUv, localUv);
+  vec3 photoCol = samplePhoto(orientedUv, localUv, isBeforeSide);
 
   // Optional crisp inner border frame
   if (uInnerBorderPx > 0.5) {
@@ -289,6 +295,8 @@ export interface RenderOptions {
   palette: ExtractedPalette;
   resolutionPreset?: ResolutionPreset;
   bypassAdjustments?: boolean;
+  /** -1 = off; 0..1 = Before (left) / After (right) split divider position */
+  splitPosition?: number;
   cropEditMode?: boolean;
   canvasWidth: number;
   canvasHeight: number;
@@ -447,6 +455,7 @@ export class PixyWebGLRenderer {
       'uFlipV',
       'uCropRect',
       'uBypassAdjustments',
+      'uSplitPos',
       'uExposure',
       'uContrast',
       'uHighlights',
@@ -478,6 +487,36 @@ export class PixyWebGLRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.imageTexture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    this.blurDirty = true;
+  }
+
+  /**
+   * Direct zero-decode raw RGBA8 texture upload from Rust IPC (no JPEG re-encode or browser decode).
+   */
+  uploadRgba(rgba: Uint8Array, width: number, height: number): void {
+    const gl = this.gl;
+    this.imageWidth = width;
+    this.imageHeight = height;
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.imageTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA,
+      width,
+      height,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      rgba
+    );
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -533,6 +572,7 @@ export class PixyWebGLRenderer {
       canvasWidth,
       canvasHeight,
       bypassAdjustments = false,
+      splitPosition = -1,
       cropEditMode = false,
     } = options;
 
@@ -636,6 +676,7 @@ export class PixyWebGLRenderer {
 
     const adj = edits.adjustments;
     gl.uniform1i(this.compositeUniforms.uBypassAdjustments, bypassAdjustments ? 1 : 0);
+    gl.uniform1f(this.compositeUniforms.uSplitPos, splitPosition);
     gl.uniform1f(this.compositeUniforms.uExposure, adj.exposure);
     gl.uniform1f(this.compositeUniforms.uContrast, adj.contrast / 100);
     gl.uniform1f(this.compositeUniforms.uHighlights, adj.highlights / 100);

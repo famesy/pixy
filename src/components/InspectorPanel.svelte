@@ -19,6 +19,7 @@
     COLOR_STYLE_PRESETS,
     CROP_ASPECT_PRESETS,
     CURATED_SWATCHES,
+    formatRatioLabel,
   } from '../lib/presets';
   import type {
     AutoColorMode,
@@ -242,19 +243,57 @@
                 type="button"
                 aria-pressed={active}
                 onclick={() => editor.setAspectPreset(preset.id)}
-                class="flex flex-col items-start px-2.5 py-2 rounded-lg border text-left transition-[background-color,border-color,color] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0a84ff] {active
+                class="flex flex-col items-start px-2 py-1.5 rounded-lg border text-left transition-[background-color,border-color,color] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0a84ff] {active
                   ? 'bg-white/[0.12] border-white/[0.24] text-white'
                   : 'bg-black/20 border-white/[0.06] text-[#d1d1d6] hover:bg-white/[0.06] hover:border-white/[0.12]'}"
               >
-                <span class="text-[12px] font-semibold font-mono tabular-nums leading-tight">
+                <span class="text-[11.5px] font-semibold font-mono tabular-nums leading-tight">
                   {preset.label}
                 </span>
-                <span class="text-[10px] mt-0.5 truncate w-full {active ? 'text-[#d1d1d6]' : 'text-[#8e8e93]'}">
+                <span class="text-[9.5px] mt-0.5 truncate w-full {active ? 'text-[#d1d1d6]' : 'text-[#8e8e93]'}">
                   {preset.tag}
                 </span>
               </button>
             {/each}
           </div>
+
+          <!-- Custom Frame Aspect Ratio Inputs (W : H) -->
+          {#if photo.edits.frame.aspectPreset === 'custom'}
+            <div class="flex items-center gap-2 pt-1">
+              <span class="text-[11px] text-[#8e8e93] shrink-0">Custom</span>
+              <div class="flex-1 flex items-center gap-1.5">
+                <input
+                  type="number"
+                  name="custom-frame-width"
+                  aria-label="Custom frame aspect ratio width"
+                  min="0.1"
+                  max="100"
+                  step="any"
+                  value={photo.edits.frame.customAspectW}
+                  oninput={(e) => {
+                    const v = parseFloat((e.currentTarget as HTMLInputElement).value);
+                    if (v > 0) editor.setCustomFrameAspect(v, photo.edits.frame.customAspectH);
+                  }}
+                  class="w-full px-2 py-1 rounded-md bg-black/35 border border-white/[0.1] text-center font-mono text-[11.5px] tabular-nums text-white focus-visible:outline-none focus-visible:border-[#0a84ff] focus-visible:ring-2 focus-visible:ring-[#0a84ff]/30"
+                />
+                <span class="text-[12px] font-mono text-[#8e8e93]" aria-hidden="true">:</span>
+                <input
+                  type="number"
+                  name="custom-frame-height"
+                  aria-label="Custom frame aspect ratio height"
+                  min="0.1"
+                  max="100"
+                  step="any"
+                  value={photo.edits.frame.customAspectH}
+                  oninput={(e) => {
+                    const v = parseFloat((e.currentTarget as HTMLInputElement).value);
+                    if (v > 0) editor.setCustomFrameAspect(photo.edits.frame.customAspectW, v);
+                  }}
+                  class="w-full px-2 py-1 rounded-md bg-black/35 border border-white/[0.1] text-center font-mono text-[11.5px] tabular-nums text-white focus-visible:outline-none focus-visible:border-[#0a84ff] focus-visible:ring-2 focus-visible:ring-[#0a84ff]/30"
+                />
+              </div>
+            </div>
+          {/if}
         </section>
 
         <!-- Card 2: Padding & Backdrop (Plain, Intuitive Color Selection) -->
@@ -517,10 +556,13 @@
               <span class="text-[11px] font-medium text-[#8e8e93]">
                 Crop Ratio
                 {#if photo.edits.geometry.cropAspect !== 'free'}
-                  <span class="text-[#64b5ff] ml-1">
-                    {photo.edits.geometry.cropAspect}{photo.edits.geometry.cropAspectInverted
-                      ? ' ↻'
-                      : ''}
+                  <span class="text-[#64b5ff] ml-1 font-mono tabular-nums">
+                    {formatRatioLabel(
+                      photo.edits.geometry.cropAspect,
+                      photo.edits.geometry.cropAspectInverted,
+                      photo.edits.geometry.customCropW,
+                      photo.edits.geometry.customCropH
+                    )}
                   </span>
                 {/if}
               </span>
@@ -551,6 +593,44 @@
                 </button>
               {/each}
             </div>
+
+            <!-- Custom Crop Ratio Inputs (W : H) -->
+            {#if photo.edits.geometry.cropAspect === 'custom'}
+              <div class="flex items-center gap-2 pt-1">
+                <span class="text-[11px] text-[#8e8e93] shrink-0">Custom</span>
+                <div class="flex-1 flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    name="custom-crop-width"
+                    aria-label="Custom crop aspect ratio width"
+                    min="0.1"
+                    max="100"
+                    step="any"
+                    value={photo.edits.geometry.customCropW}
+                    oninput={(e) => {
+                      const v = parseFloat((e.currentTarget as HTMLInputElement).value);
+                      if (v > 0) editor.setCustomCropAspect(v, photo.edits.geometry.customCropH);
+                    }}
+                    class="w-full px-2 py-1 rounded-md bg-black/35 border border-white/[0.1] text-center font-mono text-[11.5px] tabular-nums text-white focus-visible:outline-none focus-visible:border-[#0a84ff] focus-visible:ring-2 focus-visible:ring-[#0a84ff]/30"
+                  />
+                  <span class="text-[12px] font-mono text-[#8e8e93]" aria-hidden="true">:</span>
+                  <input
+                    type="number"
+                    name="custom-crop-height"
+                    aria-label="Custom crop aspect ratio height"
+                    min="0.1"
+                    max="100"
+                    step="any"
+                    value={photo.edits.geometry.customCropH}
+                    oninput={(e) => {
+                      const v = parseFloat((e.currentTarget as HTMLInputElement).value);
+                      if (v > 0) editor.setCustomCropAspect(photo.edits.geometry.customCropW, v);
+                    }}
+                    class="w-full px-2 py-1 rounded-md bg-black/35 border border-white/[0.1] text-center font-mono text-[11.5px] tabular-nums text-white focus-visible:outline-none focus-visible:border-[#0a84ff] focus-visible:ring-2 focus-visible:ring-[#0a84ff]/30"
+                  />
+                </div>
+              </div>
+            {/if}
           </div>
 
           <div class="grid grid-cols-4 gap-1.5">

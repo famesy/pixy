@@ -4,6 +4,7 @@
     CheckCircle2,
     ChevronLeft,
     ChevronRight,
+    Image as ImageIcon,
     Plus,
     Trash2,
     X,
@@ -15,6 +16,7 @@
   }
 
   let { onOpenFiles }: Props = $props();
+  let scrollerEl = $state<HTMLDivElement | null>(null);
   let confirmingClear = $state(false);
   let clearTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -39,6 +41,50 @@
     cancelClear();
     editor.clearQueue();
   }
+
+  // Lazy IntersectionObserver action: only generates 160px thumbnails when visible (+240px buffer)
+  // so dropping 500+ photos never spikes CPU or RAM!
+  function lazyThumb(node: HTMLElement, photoId: string) {
+    if (typeof IntersectionObserver === 'undefined') {
+      editor.ensureThumbnail(photoId);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            editor.ensureThumbnail(photoId);
+            io.disconnect();
+            break;
+          }
+        }
+      },
+      {
+        root: scrollerEl,
+        rootMargin: '0px 240px 0px 240px',
+      }
+    );
+    io.observe(node);
+    return {
+      destroy() {
+        io.disconnect();
+      },
+    };
+  }
+
+  // Smoothly keep the active photo scrolled into view when stepping through large queues
+  $effect(() => {
+    const activeId = editor.activeId;
+    if (!activeId || !scrollerEl) return;
+    const activeEl = scrollerEl.querySelector<HTMLElement>(
+      `[data-photo-id="${CSS.escape(activeId)}"]`
+    );
+    activeEl?.scrollIntoView({
+      behavior: 'auto',
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  });
 
   $effect(() => {
     if (editor.photos.length <= 1 && confirmingClear) {
@@ -80,11 +126,16 @@
       </button>
     </div>
 
-    <!-- Scrollable Filmstrip -->
-    <div class="flex-1 flex items-center gap-2 overflow-x-auto overscroll-x-contain py-1.5 px-1">
+    <!-- Scrollable Filmstrip (Lazy Thumbnail Generation for 500+ Photos) -->
+    <div
+      bind:this={scrollerEl}
+      class="flex-1 flex items-center gap-2 overflow-x-auto overscroll-x-contain py-1.5 px-1"
+    >
       {#each editor.photos as item, i (item.id)}
         {@const active = item.id === editor.activeId}
         <div
+          data-photo-id={item.id}
+          use:lazyThumb={item.id}
           class="group relative shrink-0 w-[62px] h-[62px]"
           style="content-visibility: auto; contain-intrinsic-size: 62px 62px;"
         >
@@ -94,19 +145,28 @@
             aria-current={active ? 'true' : undefined}
             aria-label="Select photo {i + 1}: {item.name}"
             title="{i + 1}. {item.name}"
-            class="relative block w-full h-full rounded-lg overflow-hidden transition-[opacity,transform,box-shadow] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0a84ff] {active
+            class="relative block w-full h-full rounded-lg overflow-hidden bg-white/[0.04] transition-[opacity,transform,box-shadow] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0a84ff] {active
               ? 'ring-2 ring-white shadow-[0_4px_14px_rgba(0,0,0,0.45)] opacity-100'
               : 'ring-1 ring-white/[0.1] opacity-65 hover:opacity-100'}"
           >
-            <img
-              src={item.thumbUrl}
-              alt=""
-              width="62"
-              height="62"
-              loading="lazy"
-              class="w-full h-full object-cover pointer-events-none"
-              draggable="false"
-            />
+            {#if item.thumbUrl}
+              <img
+                src={item.thumbUrl}
+                alt=""
+                width="62"
+                height="62"
+                loading="lazy"
+                class="w-full h-full object-cover pointer-events-none"
+                draggable="false"
+              />
+            {:else}
+              <div
+                class="w-full h-full flex items-center justify-center text-white/20"
+                aria-hidden="true"
+              >
+                <ImageIcon class="w-4 h-4" />
+              </div>
+            {/if}
 
             <!-- Index pill -->
             <span
